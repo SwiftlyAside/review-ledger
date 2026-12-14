@@ -14,7 +14,7 @@ CLI: `node "<this skill's directory>/../../scripts/review-ledger.mjs" <command>`
    - Wrong finding: `RL reply F2 reject --reason "<file:line why>"`
    - Disagreement worth a trace: `RL reply F3 dispute --reason "<file:line why>"`
    - Non-blocking, later: `RL reply F4 defer --reason "<ticket>"` (P2/P3 only)
-4. **Round:** `RL round`. The same reviewer thread answers every reply with a verdict and reports only new findings. If status is `open`, go to 3.
+4. **Round:** If already `converged`, skip to step 5 after recording replies. Otherwise run `RL round`. The same reviewer thread answers every reply with a verdict and reports only new findings. If status is `open`, go to 3.
 5. **Finish:** `converged` → attach `run_id` and `.review/ledger.md` to your report/PR. `capped` / `escalated` / `stalled` → show `.review/ledger.md` to the user, get their decision, then `RL close --note "<decision>"`.
 
 Rules: never let the reviewer edit files; never tell the reviewer which engine authored the change; "fixed" is not evidence — the command and its result are. The Stop hook blocks ending the turn while blocking findings are unresolved.

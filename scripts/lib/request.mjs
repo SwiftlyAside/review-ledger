@@ -1,4 +1,5 @@
 import { renderGates } from './gates.mjs'
+import { fileBlock } from './payload.mjs'
 import { FROZEN } from './ledger.mjs'
 
 export const TOOLING_BLOCK = `<tooling>
@@ -6,12 +7,10 @@ Do not call any tool: no shell, no file reads, no skill lookups, no web. Everyth
 Your first output is your final answer. Start directly with the JSON required by the output schema; no plan sentences.
 </tooling>`
 
-const fileBlock = (f) => [`## File: ${f.path}`, ...(f.binary ? ['(binary — omitted)'] : ['```', f.content, '```']), '']
-
 export function renderPayload(p) {
-  const parts = ['## Diff against merge-base', '```diff', p.diff || '(no diff — new files only)', '```', '']
-  if (p.mode === 'full') for (const f of p.files) parts.push(...fileBlock(f))
-  else parts.push('(file bodies omitted: payload exceeded inline_max_bytes; diff only)', '')
+  const parts = ['## Diff against merge-base', '```diff', p.diff || '(no text diff)', '```', '']
+  for (const f of p.files) parts.push(...fileBlock(f))
+  if (p.mode === 'diff-only') parts.push('(tracked file bodies omitted to fit inline_max_bytes)', '')
   return parts.join('\n')
 }
 
@@ -34,7 +33,7 @@ export function buildOpenRequest({ rubricCore, rubricRepo, rubricScope = '', bas
   const target = ['## Target', `Base: \`${base}\` (merge-base ${mergeBase.slice(0, 7)}).${scopeName ? ` Scope: \`${scopeName}\`.` : ''}`]
   if (focus) target.push(`Author focus: ${focus}`)
   if (transport === 'sandbox') target.push(...sandboxLines({ root, diffCommand, untracked, verb: 'Run' }))
-  else target.push('The diff and the full content of every changed in-scope file are inlined below. Cite `file` exactly as shown in the `## File:` headers.')
+  else target.push('Review the inline diff and file bodies below. Cite `file` using the repository-relative paths shown.')
   return [...header({ rubricCore, rubricRepo, rubricScope, transport }), ...target, '', ...(transport === 'inline' ? [renderPayload(payload)] : []), renderGates(gates), 'Round 1: report findings; leave `replies` empty.', ''].join('\n')
 }
 

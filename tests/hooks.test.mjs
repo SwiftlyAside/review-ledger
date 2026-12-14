@@ -32,3 +32,12 @@ test('ledger-touch: editing a file with an open finding → additionalContext; o
   assert.equal(run(TOUCH, root, { tool_input: { file_path: join(root, 'src', 'other.js') } }).out, '')
   assert.equal(run(TOUCH, root, {}).out, '')
 })
+
+test('stop gate points to pending non-blockers only when a blocker remains', () => {
+  const findings = [{ id: 'F2', severity: 'P3', status: 'open' }]
+  assert.equal(run(STOP, withLedger({ ...base, status: 'open', findings }), {}).out, '')
+  findings.unshift({ id: 'F1', severity: 'P1', status: 'fixed_claimed' })
+  const gate = JSON.parse(run(STOP, withLedger({ ...base, status: 'open', findings }), {}).out)
+  assert.equal(gate.decision, 'block')
+  assert.match(gate.reason, /reply F2/)
+})

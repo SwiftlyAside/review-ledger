@@ -9,6 +9,7 @@ export function makeRepo() {
   run(['init', '-q', '-b', 'main'])
   run(['config', 'user.email', 't@example.com']); run(['config', 'user.name', 'T'])
   run(['config', 'core.autocrlf', 'false'])
+  run(['config', 'commit.gpgsign', 'false'])
   write(root, 'README.md', '# t\n')
   run(['add', '-A']); run(['commit', '-q', '-m', 'init'])
   return { root, run }

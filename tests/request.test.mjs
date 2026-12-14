@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { buildOpenRequest, buildRoundRequest, protocolViolationSuffix, TOOLING_BLOCK } from '../scripts/lib/request.mjs'
 
 const base = { rubricCore: '# core', rubricRepo: '# repo', base: 'main', mergeBase: 'abcdef0123', root: '/r', diffCommand: 'git diff X', gates: [], focus: 'ticket-1' }
-const payload = { diff: '+++ x', files: [{ path: 'a.md', content: 'hello', binary: false }, { path: 'b.png', content: null, binary: true }], mode: 'full', bytes: 10 }
+const payload = { diff: '+++ x', files: [{ path: 'a.md', content: 'hello', binary: false }, { path: 'b.png', binary: true, bytes: 4, sha256: '054edec1d021' }], mode: 'full', bytes: 10 }
 const f = (o) => ({ id: 'F1', severity: 'P1', file: 'a.md', line_start: 1, line_end: 2, anchor: 'hello', title: 'T', body: 'B', status: 'fixed_claimed', author: { action: 'fix', evidence: 'ran tests', reason: '', commit: 'c1' }, reviewer: null, ...o })
 
 test('open/sandbox: rubric core then repo, target with diff command, no tooling block', () => {
@@ -16,8 +16,8 @@ test('open/sandbox: rubric core then repo, target with diff command, no tooling 
 test('open/inline: tooling block first, diff + file bodies, binary omitted', () => {
   const r = buildOpenRequest({ ...base, transport: 'inline', payload })
   assert.ok(r.startsWith(TOOLING_BLOCK))
-  assert.match(r, /```diff\n\+\+\+ x\n```/); assert.match(r, /## File: a\.md\n```\nhello\n```/); assert.match(r, /## File: b\.png\n\(binary — omitted\)/)
-  const d = buildOpenRequest({ ...base, transport: 'inline', payload: { ...payload, mode: 'diff-only' } })
+  assert.match(r, /```diff\n\+\+\+ x\n```/); assert.match(r, /## File: a\.md\n```\nhello\n```/); assert.match(r, /## File: b\.png\n\(binary — omitted, 4 B, sha256 054edec1d021\)/)
+  const d = buildOpenRequest({ ...base, transport: 'inline', payload: { ...payload, files: [], mode: 'diff-only' } })
   assert.match(d, /file bodies omitted/); assert.ok(!d.includes('## File: a.md'))
 })
 

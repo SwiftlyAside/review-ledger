@@ -30,13 +30,13 @@ English: [protocol.md](./protocol.md)
 ```
 RL open [--scope <name>] [--focus "…"] [--transport inline] [--base <ref>]
    → 프로브(sandbox) → 게이트 → R1 요청문 → 리뷰어 새 스레드
-   → 지적 중복 접기, F1… ID 부여, 스레드 ID 저장. status=open
+   → 지적 중복 접기, F1… ID 부여, 스레드 ID 저장 후 상태 계산. R1에서도 수렴 가능
 RL reply F1 fix     --evidence "node --test → 12 passed" [--commit 9be1d0c]
 RL reply F3 reject  --reason "src/x.js:31 에서 이미 검증"
 RL reply F4 dispute --reason "멱등키 src/y.js:44"
 RL reply F6 defer   --reason "P3, ticket-123"          # P2·P3만
 RL round [--effort medium]
-   → 회신 안 된 open 지적이 있으면 거부("회신이 채널이다")
+   → 실행 상태가 open이고 모든 지적에 회신했을 때만 진행
    → 게이트 → Rn 요청문(회신·동결·검증·논쟁 목록 + 변경분) → 같은 스레드 resume
    → 리뷰어는 모든 회신 ID에 accept_fix | fix_insufficient | accept_rejection | maintain | withdraw | reopen 을 답하고
      새 지적만 낸다(다른 anchor)
@@ -51,15 +51,17 @@ RL status | escalate [--note] | close [--note]
 ```
 converged ⇔ 차단 지적 중 open·fixed_claimed·rejected_by_author·disputed 가 0
             ∧ clean_streak ≥ clean_rounds_required   (clean = 새 차단 0 ∧ fix_insufficient 0 ∧ maintain 0 ∧ reopen 0)
-escalated ⇔ 남은 차단 지적이 전부 disputed                       → 사용자 판정
+escalated ⇔ 남은 차단 지적이 전부 disputed, 명시적 escalate 또는 재개 시 설정 불일치                       → 사용자 판정
 capped    ⇔ round ≥ max_rounds 이고 미수렴                        → 사용자 판정
 stalled   ⇔ 열린 집합·HEAD 동일 ∧ 전이 0 ∧ 새 차단 0 이 두 회전 연속 → 사용자 판정
 ```
 
-- 차단은 `blocking`(기본 P0·P1)뿐이다. P2·P3는 기록·회신하되 루프를 붙잡지 않는다.
+- `blocking`에 지정한 심각도(기본 P0·P1)만 수렴을 막는다. 수렴 후에도 아직 답하지 않은 비차단 지적(기본 P2·P3)에 `reply`로 회신할 수 있다. 상태는 `converged`로 유지되고 `round`는 거부되므로 추가 판정은 없다.
 - 같은 ID에 `maintain` 두 번이면 `disputed`로 굳고 세 번째 논쟁은 열지 않는다.
 - `reopen`은 동결·검증 항목에 20자 초과 새 근거가 있을 때만 받고, 아니면 버린다.
-- 리뷰어 실행 실패·타임아웃(`timeout_ms`, 기본 20분)·스키마 불일치는 회전으로 세지 않는다. 한 번 재시도, 그래도 실패면 `escalate`. 예외: 타임아웃이어도 `--json` 스트림에 `turn.completed`가 있고 응답 파일이 스키마를 통과하면 완료된 답변으로 본다(codex가 리뷰가 아니라 종료에서 멈춘 것) — 채택하고 salvaged로 로그한다.
+- 요청이 실패하면 회전 수에 넣지 않는다. 프로브와 최초 리뷰, 후속 리뷰, 누락된 판정에 대한 재요청은 각각 최대 세 번 시도한다. JSONL에서 마지막 `error` 또는 `turn.failed` 이벤트를 확인한다. 둘 다 없으면 stderr에서 빈 줄, rmcp 오류, 스킬 로드 실패, 재연결 안내를 제외한 마지막 다섯 줄을 확인한다. 과부하, 용량 부족, 요청 한도 초과, HTTP 5xx 오류가 있을 때만 재시도한다. 숫자만으로는 HTTP 상태 코드로 판단하지 않는다. 회전이 실패하면 해당 시도의 이벤트 파일 경로를 표시한다. 대기 시간은 각각 5초와 10초이며 매번 해당 시간 미만의 무작위 지연을 더한다. 시도마다 새 응답 경로를 먼저 비우고 응답과 이벤트를 별도 파일(`.a2`, `.a3` 등)에 저장한다.
+- 요청별 누적 실행 시간 한도는 시도 횟수 × `timeout_ms`다. 기본 설정에서 요청당 최대 60분, 판정 누락으로 재요청까지 하면 회전당 최대 120분이며 대기 시간과 게이트 실행 시간은 별도다. 프로브는 한 번에 30초씩 최대 세 번 시도한다.
+- 타임아웃이나 스키마 오류만으로는 재시도하지 않는다. 타임아웃이 발생해도 `turn.completed`가 있고 해당 시도의 응답이 일반 응답과 같은 스키마 검사를 통과하면 채택하고 salvaged로 기록한다.
 - 미답 회신 ID는 프로토콜 위반이다. 원장을 건드리지 않고 위반을 명시해 한 번 재요청하고, 그래도 미답이면 회전을 세지 않는다.
 - `close --note`로 사용자 판정을 남긴다. 미종결 지적은 전부 `closed_by_user`.
 
@@ -70,31 +72,32 @@ stalled   ⇔ 열린 집합·HEAD 동일 ∧ 전이 0 ∧ 새 차단 0 이 두 �
 R1(새 스레드, 모델·effort·샌드박스 명시):
 
 ```sh
-codex exec -m gpt-5.6-sol -c model_reasoning_effort="xhigh" -s read-only -C "$REPO" --skip-git-repo-check \
+codex exec -m gpt-6.3-astra -c 'model_reasoning_effort="high"' -s read-only -C "$REPO" --skip-git-repo-check \
   --json --output-schema templates/review.schema.json -o .review/runs/<run>/r1.reply.json - < .review/runs/<run>/r1.request.md
 ```
 
-R2 이후(같은 스레드). `resume`은 스레드의 모델·샌드박스를 **상속하지 않는다** — 명시하지 않으면 머신 기본값으로 떨어진다(실측: R1 `gpt-5.6-sol`/`danger-full-access` → R2 `gpt-6-astra`/`workspace-write`, 드리프트 경고는 첫 resume 턴에만 뜬다). `resume`은 `-m`은 받지만 `-s`는 받지 않아 샌드박스는 `sandbox_mode`로 넘긴다:
+R2부터는 같은 스레드를 이어 간다. `resume`은 모델과 샌드박스를 생략하면 머신 기본값을 쓴다. CLI는 매번 저장한 모델을 `-m`으로 고정한다. `resume`에서는 `-s`를 쓸 수 없어 저장한 샌드박스를 `sandbox_mode`로 지정한다.
 
 ```sh
-codex exec resume "$THREAD" -m gpt-5.6-sol -c model_reasoning_effort="medium" -c sandbox_mode="read-only" \
+codex exec resume "$THREAD" -m "$SAVED_MODEL" -c 'model_reasoning_effort="high"' -c 'sandbox_mode="read-only"' \
   --json --output-schema templates/review.schema.json -o .review/runs/<run>/r2.reply.json - < .review/runs/<run>/r2.request.md
 ```
 
-스레드 ID는 `--json` 첫 이벤트 `thread.started`에서 읽는다. 회신 회전은 약 2만 입력 토큰이라 `effort_round`는 `medium`, `reopen`이 걸린 회전만 `effort_reopen`(`high`). `codex_sandbox: "danger-full-access"`면 CLI가 두 호출 모두에 `-c approval_policy="never"`를 덧붙인다.
+R1에서 `thread.started`의 스레드 ID를 저장한다. 이후 응답에 ID가 없거나 저장한 ID와 다르면 재시도 없이 응답을 버린다. `codex_sandbox: "danger-full-access"`면 첫 호출과 이후 모든 호출에 `-c 'approval_policy="never"'`를 추가한다.
 
-리뷰어 턴마다 CLI가 스레드 rollout(`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl`, 기본 `~/.codex`)을 읽어 이번 호출이 추가한 `turn_context`를 찾고(호출 전후 개수 비교 — run당 `round`는 한 번에 하나라는 전제다. 같은 스레드 동시 resume은 지원하지 않는다), 그 모델·effort·샌드박스를 명시값과 대조한다.
+R1은 `effort_open`, 이후에는 `effort_round`를 쓴다. `reopen` 직후 한 회전에만 `effort_reopen`을 쓴다. 기본값은 모두 `high`다. `--effort`로 한 회전에 한해 최대 `xhigh`까지 지정할 수 있다. `max`는 허용하지 않는다. 실제 요청에 쓴 값은 `history[].effort`에 남긴다.
 
-- **드리프트**면 응답을 버리고 회전으로 세지 않는다. 드리프트 턴은 codex 스레드에서 지울 수 없어 resume하면 이후 모든 회전의 문맥이 된다 — R1 드리프트는 run을 만들지 않고, Rn 드리프트는 run을 `escalated`로 둔다. close 후 새로 open한다.
-- **대조 불가**(rollout 없음·새 `turn_context` 없음·모델/effort/샌드박스 누락)는 `UNVERIFIED` 경고와 함께 진행한다.
-- resume이 원장과 다른 thread id를 보고하면 실패한 호출로 본다(1회 재시도, 반영 안 함). 응답 파일은 호출마다 먼저 지워 이전 시도의 파일이 이번 답으로 통과하지 못한다.
-- 관측값은 회전별 `history[].reviewer`에 남는다(대조 못 하면 `verified: false`). 0.2.1 이하가 연 원장엔 `reviewer.sandbox`가 없어 스레드의 가장 오래된 rollout 첫 `turn_context`에서 복원해 저장하고(현재 config로 대체하지 않는다), 복원 못 하면 회전을 거부한다.
-- 알려진 공백: 턴은 끝났지만 출력 스키마에서 떨어진 호출은 같은 스레드로 재시도하므로 그 형식 오류 응답이 스레드 문맥에 남는다.
+CLI는 재시도와 판정 누락에 따른 재요청을 포함해 매번 응답을 반영하기 전에 스레드의 rollout 파일(`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl`, 기본 경로는 `~/.codex`)을 읽는다. 호출 전후의 `turn_context` 개수를 비교해 이번 시도에서 추가된 모델·effort·샌드박스를 확인한다. 같은 스레드를 동시에 재개할 수 없다.
+
+- 지정한 값과 다르면 응답을 버리고 회전 수에 넣지 않는다. R1이면 새 리뷰를 시작하지 않는다. 이후 회전이면 해당 턴이 스레드에 남으므로 상태를 `escalated`로 바꾼다. `close` 후 새로 `open`한다.
+- 확인한 값은 `history[].reviewer`에 기록한다. rollout이나 새 `turn_context`가 없거나 필드가 누락되면 `UNVERIFIED` 경고를 출력하고 `verified: false`로 기록한 뒤 진행한다.
+- 0.2.1 이하에서 시작한 리뷰의 경우 가장 오래된 rollout 파일의 첫 `turn_context`에서 `reviewer.sandbox`를 복원해 저장한다. 복원할 수 없으면 현재 설정을 대신 쓰지 않고 회전을 중단한다.
+- 스키마 위반 응답은 자동으로 재시도하지 않는다. 사용자가 같은 스레드에서 다시 `round`를 실행하면 이전 응답이 문맥에 남아 있을 수 있다.
 
 ## 6. 전송 방식(transport)
 
 - **sandbox**(기본): 리뷰어가 read-only 샌드박스에서 `git diff $(git merge-base <base> HEAD) -- <스코프 안 추적 파일>`(파일마다 `:(top,literal)` 리터럴 pathspec — `[id]` 류 이름이 글로브가 되지 않는다)을 직접 실행하고, 미추적 스코프 파일은 요청문에 열거돼 전문을 읽는다(`git diff`는 미추적 파일을 보여주지 않는다). 그 밖의 파일은 맥락용으로만 읽는다. 파일 집합은 매 회전 다시 계산하므로 `--scope`와 `open` 이후 추가된 파일이 샌드박스 전송에서도 살아남는다. R1 전에 30초 프로브(`reviewer.probe_model`, low, 셸 명령 1개)로 샌드박스 exec 생존을 확인한다. `deny-read ACLs`가 뜨면 중단하고 `--transport inline`을 권한다.
-- **inline**: 요청문 맨 앞에 도구 호출을 금지하는 `<tooling>` 블록을 두고 diff와 scope 내 변경 파일 전문을 넣는다. `inline_max_bytes`를 넘으면 파일 전문을 빼고 diff만, diff마저 넘으면 중단하고 scope를 좁히라고 안내한다. R2부터는 직전 회전 HEAD 대비 diff와 R1 이후 새로 생긴 파일 전문만 보낸다. 스레드가 R1 페이로드를 기억한다. 깨끗한 변경분을 위해 `open` 전에 커밋한다.
+- **inline**은 도구 호출을 금지한다. R1은 merge-base, 이후에는 직전 회전 HEAD를 기준으로 파일 경로를 문자 그대로 지정해 diff를 만든다. 매번 범위 안의 미추적 텍스트 파일 전문을 보내고 삭제된 파일을 표시한다. 첫 8 KiB 안에 NUL 바이트가 있으면 바이너리로 판정한다. 추적 여부와 관계없이 바이너리는 본문 대신 바이트 수와 SHA-256 해시의 앞 12자리(16진수)를 보낸다. UTF-8이 아닌 텍스트는 latin1로 읽고 본문 앞에 이를 명시한다. R1은 용량이 허용하면 추적 중인 텍스트 파일 전문도 보낸다. diff와 필수 파일 정보가 `inline_max_bytes`를 넘거나 Git 명령이 실패하면 리뷰 전에 중단한다.
 
 ## 7. scope와 gate
 
@@ -112,7 +115,7 @@ codex exec resume "$THREAD" -m gpt-5.6-sol -c model_reasoning_effort="medium" -c
 
 ## 9. 훅
 
-- **Stop**: 원장이 `open`이고 차단 지적이 남았으면 턴을 끝낼 수 없다. 차단 사유에 다음 명령이 적힌다. `capped`·`escalated`·`stalled`는 stderr에 알리고 통과. `stop_hook_active`·원장 없음·파싱 실패는 무음 통과.
+- **Stop**: 원장이 `open`이고 차단 지적이 남았으면 턴을 끝낼 수 없다. 안내에는 저자가 회신할 모든 지적과 다음 명령이 표시된다. `capped`·`escalated`·`stalled`는 stderr에 알리고 통과. `stop_hook_active`·원장 없음·파싱 실패는 무음 통과.
 - **PostToolUse(Edit | Write | MultiEdit)**: open·fixed_claimed·rejected_by_author 지적이 가리키는 파일을 편집하면 다음 회전 전에 회신하라는 상기를 넣는다. 원장은 바꾸지 않는다.
 - 둘 다 `<repo>/.review/ledger.json`만 읽으므로 `init` 안 한 레포에서는 아무 일도 하지 않는다.
 - 다른 Stop 시점 재리뷰 게이트(예: Codex 컴패니언 플러그인의 것)를 함께 켜지 않는다. 원장 없이 매 stop마다 재리뷰하는 것이 무한 핑퐁의 원인이다.

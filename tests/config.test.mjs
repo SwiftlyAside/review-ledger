@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DEFAULT_CONFIG, mergeConfig, validateConfig, loadConfig } from '../scripts/lib/config.mjs'
 
 test('DEFAULT_CONFIG matches the shipped template', () => {
@@ -16,7 +17,7 @@ test('DEFAULT_CONFIG matches the shipped template', () => {
 test('mergeConfig: reviewer keys merge shallowly, top-level keys replace', () => {
   const c = mergeConfig({ reviewer: { model: 'x' }, blocking: ['P0'] })
   assert.equal(c.reviewer.model, 'x')
-  assert.equal(c.reviewer.effort_open, 'xhigh')
+  assert.equal(c.reviewer.effort_open, 'high')
   assert.deepEqual(c.blocking, ['P0'])
 })
 
@@ -46,4 +47,24 @@ test('scopes.<name>.rubric must be a string when present', () => {
   assert.ok(validateConfig(c).some((e) => /scopes\.posts\.rubric/.test(e)))
   const ok = mergeConfig({ scopes: { posts: { include: ['content/**'], rubric: '.review/rubric-content.md' } } })
   assert.deepEqual(validateConfig(ok).filter((e) => /rubric/.test(e)), [])
+})
+
+test('Codex efforts accept xhigh and reject max for every key', () => {
+  for (const key of ['effort_open', 'effort_round', 'effort_reopen']) {
+    assert.deepEqual(validateConfig(mergeConfig({ reviewer: { [key]: 'xhigh' } })), [])
+    assert.ok(validateConfig(mergeConfig({ reviewer: { [key]: 'max' } })).join().includes(key), key)
+  }
+})
+
+test('fresh reviewers default to Astra at high effort throughout', () => {
+  const { model, effort_open, effort_round, effort_reopen } = mergeConfig().reviewer
+  assert.deepEqual([model, effort_open, effort_round, effort_reopen], ['gpt-6.3-astra', 'high', 'high', 'high'])
+})
+
+test('this repository uses Astra at high effort for every review and Terra for the probe', () => {
+  const { reviewer } = loadConfig(fileURLToPath(new URL('..', import.meta.url)))
+  assert.deepEqual([reviewer.model, reviewer.effort_open, reviewer.effort_round, reviewer.effort_reopen],
+    ['gpt-6.3-astra', 'high', 'high', 'high'])
+  assert.equal(reviewer.probe_model, 'gpt-5.6-terra')
+  assert.equal(DEFAULT_CONFIG.reviewer.probe_model, 'gpt-5.6-terra')
 })

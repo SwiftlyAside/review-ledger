@@ -22,6 +22,8 @@ writeFileSync(stateFile, String(n + 1))
 const step = scen[n]
 if (!step) { process.stderr.write('fake-codex: scenario exhausted\n'); process.exit(3) }
 writeFileSync(args[oIdx + 1] + '.request.txt', stdin)
+writeFileSync(args[oIdx + 1] + '.args.json', JSON.stringify(args))
+if (step.reply) writeFileSync(args[oIdx + 1], JSON.stringify(step.reply))
 if (step.fail) { process.stderr.write(step.fail + '\n'); process.exit(2) }
 const threadId = step.thread_id || (args[1] === 'resume' ? args[2] : 't-fake')
 process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\n')
@@ -33,4 +35,3 @@ if (process.env.CODEX_HOME && !step.no_rollout) {
   mkdirSync(dir, { recursive: true })
   appendFileSync(join(dir, `rollout-2026-10-01T00-00-00-${threadId}.jsonl`), JSON.stringify({ type: 'turn_context', payload }) + '\n')
 }
-writeFileSync(args[oIdx + 1], JSON.stringify(step.reply))

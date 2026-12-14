@@ -1,8 +1,11 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { TEMPLATES } from './paths.mjs'
+
+const schema = JSON.parse(readFileSync(TEMPLATES.schema, 'utf8'))
 
 export const AUTHOR_ACTIONS = new Set(['fix', 'reject', 'dispute', 'defer'])
-export const REVIEWER_VERDICTS = new Set(['accept_fix', 'fix_insufficient', 'accept_rejection', 'maintain', 'withdraw', 'reopen'])
+export const REVIEWER_VERDICTS = new Set(schema.properties.replies.items.properties.verdict.enum)
 export const AWAITING_AUTHOR = new Set(['open'])
 export const AWAITING_REVIEWER = new Set(['fixed_claimed', 'rejected_by_author'])
 export const CLOSED = new Set(['fixed_verified', 'rejected_accepted', 'withdrawn', 'deferred', 'closed_by_user'])
@@ -26,15 +29,33 @@ export function saveLedger(dir, l) {
 export function isBlocking(l, f) { return l.config.blocking.includes(f.severity) }
 export function blockingOpen(l) { return l.findings.filter((f) => isBlocking(l, f) && !CLOSED.has(f.status)) }
 
-export function validateReply(o) {
-  if (!o || typeof o !== 'object') return 'not an object'
-  if (!['approve', 'needs-attention'].includes(o.verdict)) return 'verdict'
-  if (!Array.isArray(o.findings) || !Array.isArray(o.replies)) return 'findings/replies not arrays'
-  for (const f of o.findings) {
-    if (!['P0', 'P1', 'P2', 'P3'].includes(f.severity)) return `finding severity ${f.severity}`
-    if (typeof f.file !== 'string' || typeof f.title !== 'string' || typeof f.anchor !== 'string') return 'finding fields'
+// Check the field types and constraints used by review.schema.json, including salvaged replies.
+const fieldTypes = { array: Array.isArray, integer: Number.isInteger, number: Number.isFinite, string: (v) => typeof v === 'string' }
+function invalidField(obj, spec) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 'not an object'
+  for (const key of spec.required) {
+    const value = obj[key], rule = spec.properties[key]
+    if (!fieldTypes[rule.type](value)) return key
+    if (rule.enum && !rule.enum.includes(value)) return key
+    if (rule.minimum !== undefined && value < rule.minimum) return key
+    if (rule.maximum !== undefined && value > rule.maximum) return key
   }
-  for (const r of o.replies) if (!REVIEWER_VERDICTS.has(r.verdict) || typeof r.id !== 'string') return `reply ${r.id}:${r.verdict}`
+  for (const key of Object.keys(obj)) if (!Object.hasOwn(spec.properties, key)) return `unexpected field ${key}`
+  return null
+}
+
+export function validateReply(o) {
+  const error = invalidField(o, schema)
+  if (error) return error
+  for (const f of o.findings) {
+    const field = invalidField(f, schema.properties.findings.items)
+    if (field) return `finding ${field}`
+  }
+  for (const r of o.replies) {
+    const field = invalidField(r, schema.properties.replies.items)
+    if (field === 'verdict' && typeof r.verdict === 'string') return `reply ${r.id}:${r.verdict}`
+    if (field) return `reply ${field}`
+  }
   return null
 }
 
@@ -96,14 +117,14 @@ export function applyReplies(l, replies, round) {
   return stats
 }
 
-export function computeStatus(l, { newBlocking, insufficient, maintain, reopen, transitions = 0, head }) {
+export function computeStatus(l, { effort, newBlocking, insufficient, maintain, reopen, transitions = 0, head }) {
   const bo = blockingOpen(l)
   const clean = newBlocking === 0 && insufficient === 0 && maintain === 0 && reopen === 0
   l.clean_streak = clean ? l.clean_streak + 1 : 0
   const openIds = bo.map((f) => f.id).sort().join(',')
   const prev = l.history[l.history.length - 1]
   const stalled = !!prev && prev.open_ids === openIds && prev.head === head && bo.length > 0 && transitions === 0 && newBlocking === 0
-  l.history.push({ round: l.round, at: nowIso(), new_findings: l._roundNew || 0, new_blocking: newBlocking, blocking_open: bo.length, clean, head, open_ids: openIds })
+  l.history.push({ round: l.round, effort, at: nowIso(), new_findings: l._roundNew || 0, new_blocking: newBlocking, blocking_open: bo.length, clean, head, open_ids: openIds })
   delete l._roundNew
   if (bo.length === 0 && l.clean_streak >= l.config.clean_rounds_required) l.status = 'converged'
   else if (bo.length > 0 && bo.every((f) => f.status === 'disputed')) l.status = 'escalated'

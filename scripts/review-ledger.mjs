@@ -11,10 +11,10 @@ import { fileURLToPath } from 'node:url'
 import { PLUGIN_ROOT, TEMPLATES, CLI, resolveRoot, reviewDir } from './lib/paths.mjs'
 import { loadConfig, EFFORTS, TRANSPORTS, SANDBOXES } from './lib/config.mjs'
 import { loadLedger, saveLedger, bootstrapLedger, validateReply, assignNewFindings, applyReplies, computeStatus, blockingOpen, isBlocking, renderMd, AUTHOR_ACTIONS, AWAITING_AUTHOR, CLOSED } from './lib/ledger.mjs'
-import { resolveScope, mergeBase, head, changedFiles, untrackedFiles, collectInline, diffText, readEntry, sandboxTarget, git } from './lib/payload.mjs'
+import { resolveScope, mergeBase, head, changedFiles, collectInline, sandboxTarget, git } from './lib/payload.mjs'
 import { runGates } from './lib/gates.mjs'
 import { buildOpenRequest, buildRoundRequest, protocolViolationSuffix } from './lib/request.mjs'
-import { openArgs, resumeArgs, runCodex, probe, checkDrift, turnContexts, firstSandbox } from './lib/engines/codex.mjs'
+import { openArgs, resumeArgs, runCodex, probe, checkDrift, firstSandbox } from './lib/engines/codex.mjs'
 
 const USAGE = `usage: review-ledger <command>
   init [--force]
@@ -22,6 +22,13 @@ const USAGE = `usage: review-ledger <command>
   reply <id> <fix|reject|dispute|defer> [--reason "…"] [--evidence "…"] [--commit sha]
   round [--effort e]
   status | escalate [--note "…"] | close [--note "…"]`
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const raw = process.argv.slice(2)
+// Check raw flags before resolving the repo or letting an option consume -h as its value.
+if (isMain && (raw[0] === 'help' || raw.some((a) => a === '-h' || a === '--help' || a.startsWith('--help=')))) {
+  console.log(USAGE)
+  process.exit(0)
+}
 const ROOT = resolveRoot()
 const REVIEW = reviewDir(ROOT)
 const RUBRIC_REPO = join(REVIEW, 'rubric.md')
@@ -66,22 +73,19 @@ function nextHint(l) {
 }
 /**
  * Compare the turn just run (turn_context count must exceed `before`) with the pinned model/effort/sandbox.
- * Unverifiable = loud warning + verified:false. Drift = onDrift(message), which must not return.
+ * Unverifiable = loud warning + verified:false. Drift = onDrift(message, eventsFile), which must not return.
  */
-function verifyReviewer(label, threadId, pinned, before, onDrift) {
-  const r = checkDrift(threadId, pinned, { before })
+function verifyReviewer(label, { threadId, before, beforeFile, eventsFile }, pinned, onDrift) {
+  const r = checkDrift(threadId, pinned, { before, beforeFile })
   if (r.unverified) { console.error(`[review-ledger] WARNING ${label}: ${r.unverified} — reviewer model/effort/sandbox UNVERIFIED (pinned ${pinned.model}@${pinned.effort} ${pinned.sandbox})`); return { verified: false } }
-  if (r.drift) onDrift(`${label} ran with ${r.drift} (rollout ${r.observed.file})`)
+  if (r.drift) onDrift(`${label} ran with ${r.drift} (rollout ${r.observed.file})`, eventsFile)
   return { verified: true, model: r.observed.model, effort: r.observed.effort, sandbox: r.observed.sandbox }
 }
-/** Inline transport, round ≥ 2: diff since the previous round's head plus full bodies of files that are new since round 1. */
-function inlineDelta(l) {
-  const from = l.history[l.history.length - 1]?.head || l.merge_base
-  const files = [...new Set([...l.files, ...changedFiles(ROOT, l.merge_base, l.scope_globs)])].sort()
-  const untracked = untrackedFiles(ROOT)
-  const newFiles = files.filter((p) => untracked.has(p) && !l.files.includes(p)).map((p) => readEntry(ROOT, p)).filter(Boolean)
-  l.files = files
-  return { from, diff: diffText(ROOT, from, files.filter((p) => !untracked.has(p))), newFiles }
+function inlinePayload(from, files, maxBytes, delta = false) {
+  const payload = collectInline({ root: ROOT, from, files, maxBytes, delta })
+  if (payload.mode === 'over') die(`inline payload is ${payload.bytes} bytes > inline_max_bytes ${maxBytes} — narrow the scope (--scope) or raise inline_max_bytes`)
+  if (payload.mode === 'diff-only') log(`inline payload trimmed tracked file bodies (${payload.bytes} bytes)`)
+  return payload
 }
 
 /** { diffCommand, untracked } for the request builders; empty for inline. */
@@ -118,7 +122,7 @@ function cmdOpen(opts) {
   const transport = opts.transport || cfg.transport
   if (!TRANSPORTS.has(transport)) die(`transport ${transport} is not allowed (sandbox|inline)`)
   const base = opts.base || cfg.base
-  if (!git(ROOT, ['rev-parse', '--verify', base])) die(`base ${base} not found (if it is origin/main, run git fetch origin main first)`)
+  if (!git(ROOT, ['rev-parse', '--verify', base], '')) die(`base ${base} not found (if it is origin/main, run git fetch origin main first)`)
   const mb = mergeBase(ROOT, base)
   if (!mb) die(`no merge-base between ${base} and HEAD`)
   let scope
@@ -131,32 +135,26 @@ function cmdOpen(opts) {
     const p = probe({ model: cfg.reviewer.probe_model, root: ROOT })
     if (!p.ok) die(`probe failed: ${p.error}. Retry with --transport inline (payload is inlined; the reviewer needs no tools).`)
   }
-  let payload = null
-  if (transport === 'inline') {
-    payload = collectInline({ root: ROOT, from: mb, files, maxBytes: cfg.inline_max_bytes })
-    if (payload.mode === 'over') die(`inline payload is ${payload.bytes} bytes > inline_max_bytes ${cfg.inline_max_bytes} — narrow the scope (--scope) or raise inline_max_bytes`)
-    if (payload.mode === 'diff-only') log(`inline payload trimmed to diff only (${payload.bytes} bytes)`)
-  }
+  const payload = transport === 'inline' ? inlinePayload(mb, files, cfg.inline_max_bytes) : null
   const gates = runGates(ROOT, cfg.gates, { tailBytes: cfg.gate_tail_bytes })
   const fresh = { ...bootstrapLedger(cfg), status: 'open', run_id: runId(), base, merge_base: mb, transport, scope: opts.scope || null, scope_globs: scope, rubric_scope: cfg.scopes[opts.scope]?.rubric || null, files, focus: opts.focus || null, reviewer: { engine: 'codex', model, effort, sandbox: cfg.codex_sandbox, thread_id: null }, opened_at: nowIso() }
   const dir = join(REVIEW, 'runs', fresh.run_id)
   mkdirSync(dir, { recursive: true })
   const req = join(dir, 'r1.request.md'), out = join(dir, 'r1.reply.json'), ev = join(dir, 'r1.events.jsonl')
   writeFileSync(req, buildOpenRequest({ rubricCore, rubricRepo, rubricScope, base, mergeBase: mb, focus: fresh.focus, transport, root: ROOT, ...sandboxTargetFor(transport, base, files), payload, gates, scopeName: fresh.scope }))
-  log(`R1 ${model}@${effort} transport=${transport} base=${base} files=${files.length} run=${fresh.run_id} … (up to ${cfg.timeout_ms / 60000} min)`)
-  const r1Args = openArgs({ model, effort, sandbox: cfg.codex_sandbox, root: ROOT, schema: TEMPLATES.schema, outFile: out })
-  const res = runCodex(r1Args, { cwd: ROOT, input: readFileSync(req, 'utf8'), outFile: out, eventsFile: ev, timeout: cfg.timeout_ms, validate: validateReply })
-  if (!res.ok) die(`R1 failed (not counted as a round): ${res.error}. Events: ${ev}`)
+  log(`R1 ${model}@${effort} transport=${transport} base=${base} files=${files.length} run=${fresh.run_id} … (up to ${cfg.timeout_ms / 60000} min per attempt)`)
+  const res = runCodex(openArgs({ model, effort, sandbox: cfg.codex_sandbox, root: ROOT, schema: TEMPLATES.schema, outFile: out }), { cwd: ROOT, input: readFileSync(req, 'utf8'), outFile: out, eventsFile: ev, timeout: cfg.timeout_ms, validate: validateReply })
+  if (!res.ok) die(`R1 failed (not counted as a round): ${res.error}. Events: ${res.eventsFile}`)
   if (res.salvaged) log('R1 reply salvaged: codex answered (turn.completed) but hung at exit until the timeout')
-  if (!res.threadId) die('R1 returned no thread id (need codex --json thread.started) — cannot resume later')
+  if (!res.threadId) die(`R1 returned no thread id (need codex --json thread.started) — cannot resume later. Events: ${res.eventsFile}`)
   // A new thread: any turn_context in it is this call's. Drift here leaves no run behind — the next open starts a fresh thread.
-  const seen = verifyReviewer('R1', res.threadId, { model, effort, sandbox: cfg.codex_sandbox }, 0, (msg) => die(`${msg} — reply discarded, no run opened`))
+  const seen = verifyReviewer('R1', res, fresh.reviewer, (msg, eventsFile) => die(`${msg} — reply discarded, no run opened. Events: ${eventsFile}`))
   fresh.reviewer.thread_id = res.threadId
   fresh.round = 1
   const { added, blocking } = assignNewFindings(fresh, res.output.findings, 1)
   fresh.summary = res.output.summary
-  computeStatus(fresh, { newBlocking: blocking, insufficient: 0, maintain: 0, reopen: 0, transitions: 0, head: head(ROOT) })
-  fresh.history[fresh.history.length - 1].reviewer = seen
+  computeStatus(fresh, { effort, newBlocking: blocking, insufficient: 0, maintain: 0, reopen: 0, transitions: 0, head: head(ROOT) })
+  fresh.history.at(-1).reviewer = seen
   saveLedger(REVIEW, fresh)
   log(`R1 verdict=${res.output.verdict} findings=${added} (blocking ${blocking}) thread=${res.threadId}`)
   printStatus(fresh)
@@ -168,9 +166,10 @@ function cmdReply(pos, opts) {
   if (!id || !AUTHOR_ACTIONS.has(action)) die('usage: reply <id> <fix|reject|dispute|defer> [--reason …] [--evidence …] [--commit sha]')
   const cfg = loadConfig(ROOT)
   const l = loadLedger(REVIEW, cfg)
-  if (l.status !== 'open') die(`run is ${l.status}`)
+  if (!['open', 'converged'].includes(l.status)) die(`run is ${l.status}`)
   const f = l.findings.find((x) => x.id === id)
   if (!f) die(`${id} not found`)
+  if (l.status === 'converged' && isBlocking(l, f)) die('run is converged')
   if (!AWAITING_AUTHOR.has(f.status)) die(`${id} is ${f.status} — not awaiting the author`)
   const reason = opts.reason || '', evidence = opts.evidence || ''
   if (action === 'fix' && !evidence && !opts.commit) die('fix needs --evidence (the verification you ran and its result) or --commit')
@@ -184,7 +183,8 @@ function cmdReply(pos, opts) {
   saveLedger(REVIEW, l)
   log(`${id} ← ${action} (${f.status})`)
   const left = l.findings.filter((x) => AWAITING_AUTHOR.has(x.status)).map((x) => x.id)
-  console.log(left.length ? `Still awaiting reply: ${left.join(', ')}` : `All replied — ${HINT} round`)
+  if (left.length) console.log(`Still awaiting reply: ${left.join(', ')}`)
+  else console.log(l.status === 'converged' ? nextHint(l) : `All replied — ${HINT} round`)
 }
 
 function cmdRound(opts) {
@@ -205,61 +205,64 @@ function cmdRound(opts) {
     log(`reviewer.sandbox recovered from the R1 rollout: ${sb}`)
   }
   const { rubricCore, rubricRepo } = rubrics()
-  const effort = opts.effort || (l.findings.some((f) => f.reopened_round) ? cfg.reviewer.effort_reopen : cfg.reviewer.effort_round)
+  const effort = opts.effort || (l.findings.some((f) => f.reopened_round === l.round) ? cfg.reviewer.effort_reopen : cfg.reviewer.effort_round)
   if (!EFFORTS.has(effort)) die(`effort ${effort} is not allowed`)
   const n = l.round + 1
   const dir = join(REVIEW, 'runs', l.run_id)
   mkdirSync(dir, { recursive: true })
   const req = join(dir, `r${n}.request.md`), out = join(dir, `r${n}.reply.json`), ev = join(dir, `r${n}.events.jsonl`)
   const gates = runGates(ROOT, cfg.gates, { tailBytes: cfg.gate_tail_bytes })
-  const delta = l.transport === 'inline' ? inlineDelta(l) : null
+  const previous = l.files
+  let delta = null
   const rubricScope = readScopeRubric(l.rubric_scope, l.scope)
   // The file set is refreshed every round: files added or committed since open must reach the reviewer.
   l.files = changedFiles(ROOT, l.merge_base, l.scope_globs)
+  if (l.transport === 'inline') {
+    // Include previous paths so a deleted untracked file still gets a marker.
+    const from = l.history.at(-1)?.head || l.merge_base
+    const files = [...new Set([...previous, ...l.files])].sort()
+    const payload = inlinePayload(from, files, cfg.inline_max_bytes, true)
+    delta = { from, diff: payload.diff, newFiles: payload.files }
+  }
   const baseReq = buildRoundRequest({ rubricCore, rubricRepo, rubricScope, ledger: l, transport: l.transport, root: ROOT, ...sandboxTargetFor(l.transport, l.base, l.files), delta, gates })
   const pinned = { model: l.reviewer.model, effort, sandbox: l.reviewer.sandbox }
-  let before = 0
-  const call = () => {
-    before = turnContexts(thread).contexts.length
-    const r = runCodex(resumeArgs({ threadId: thread, ...pinned, schema: TEMPLATES.schema, outFile: out }), { cwd: ROOT, input: readFileSync(req, 'utf8'), outFile: out, eventsFile: ev, timeout: cfg.timeout_ms, validate: validateReply })
-    if (r.ok && r.threadId !== thread) return { ok: false, error: `resume answered on thread ${r.threadId ?? '(none)'}, not ${thread}` }
-    return r
-  }
   // The drifted turn already sits in the codex thread and would be context for every later round: stop the run instead of resuming it.
-  const drifted = (msg) => {
+  const drifted = (msg, eventsFile) => {
+    l.files = previous
     l.status = 'escalated'
     l.escalated_note = `${msg} — reply discarded and round not counted, but the drifted turn stays in codex thread ${thread}; close this run and open a new one`
     saveLedger(REVIEW, l)
-    die(l.escalated_note)
+    die(`${l.escalated_note}\nEvents: ${eventsFile}`)
   }
-  writeFileSync(req, baseReq)
+  const call = (suffix = '') => {
+    const input = baseReq + suffix
+    writeFileSync(req, input)
+    const res = runCodex(resumeArgs({ threadId: thread, ...pinned, schema: TEMPLATES.schema, outFile: out }), {
+      cwd: ROOT, input, outFile: out, eventsFile: ev, timeout: cfg.timeout_ms,
+      validate: validateReply, expectedThreadId: thread,
+    })
+    if (!res.ok) die(`R${n}${suffix ? ' re-request' : ''} failed (not counted as a round) on thread ${thread}: ${res.error}. Escalate with ${HINT} escalate\nEvents: ${res.eventsFile}`)
+    const reviewer = verifyReviewer(`R${n}`, res, pinned, drifted)
+    if (res.salvaged) log(`R${n} reply salvaged: codex answered (turn.completed) but hung at exit until the timeout`)
+    return { output: res.output, eventsFile: res.eventsFile, reviewer }
+  }
   log(`R${n} resume ${thread.slice(0, 8)} ${pinned.model}@${effort} ${pinned.sandbox} …`)
   let res = call()
-  if (!res.ok) {
-    console.error(`[review-ledger] R${n} failed: ${res.error} — retrying once`)
-    res = call()
-    if (!res.ok) die(`R${n} retry failed (not counted as a round): ${res.error}. Escalate with ${HINT} escalate`)
-  }
-  let seen = verifyReviewer(`R${n}`, thread, pinned, before, drifted)
-  if (res.salvaged) log(`R${n} reply salvaged: codex answered (turn.completed) but hung at exit until the timeout`)
   let work = structuredClone(l)
   let stats = applyReplies(work, res.output.replies, n)
   if (stats.unanswered.length) {
     console.error(`[review-ledger] R${n} unanswered replies ${stats.unanswered.join(',')}${stats.ignored.length ? ` (ignored verdicts: ${stats.ignored.join(',')})` : ''} — ledger untouched, re-requesting once`)
-    writeFileSync(req, baseReq + protocolViolationSuffix(stats.unanswered))
-    res = call()
-    if (!res.ok) die(`R${n} re-request failed (not counted as a round): ${res.error}. Escalate with ${HINT} escalate`)
-    seen = verifyReviewer(`R${n}`, thread, pinned, before, drifted)
+    res = call(protocolViolationSuffix(stats.unanswered))
     work = structuredClone(l)
     stats = applyReplies(work, res.output.replies, n)
-    if (stats.unanswered.length) die(`R${n}: reviewer did not answer ${stats.unanswered.join(',')} (round not counted, ledger unchanged). Run ${HINT} round again or ${HINT} escalate`)
+    if (stats.unanswered.length) die(`R${n}: reviewer did not answer ${stats.unanswered.join(',')} (round not counted, ledger unchanged). Run ${HINT} round again or ${HINT} escalate\nEvents: ${res.eventsFile}`)
   }
   Object.assign(l, work)
   l.round = n
   const { added, blocking } = assignNewFindings(l, res.output.findings, n)
   l.summary = res.output.summary
-  computeStatus(l, { newBlocking: blocking, insufficient: stats.insufficient, maintain: stats.maintain, reopen: stats.reopen, transitions: stats.transitions, head: head(ROOT) })
-  l.history[l.history.length - 1].reviewer = seen
+  computeStatus(l, { effort, newBlocking: blocking, insufficient: stats.insufficient, maintain: stats.maintain, reopen: stats.reopen, transitions: stats.transitions, head: head(ROOT) })
+  l.history.at(-1).reviewer = res.reviewer
   saveLedger(REVIEW, l)
   log(`R${n} verdict=${res.output.verdict} replies=${res.output.replies.length} new=${added} (blocking ${blocking}) insufficient=${stats.insufficient} maintain=${stats.maintain} reopen=${stats.reopen}${stats.ignored.length ? ` ignored=${stats.ignored.join(',')}` : ''}`)
   printStatus(l)
@@ -282,14 +285,9 @@ function cmdClose(opts) {
   log(`run ${l.run_id} closed (${opts.note || 'no note'})`)
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
-  const { opts, pos } = parseArgs(process.argv.slice(2))
+  const { opts, pos } = parseArgs(raw)
   const cmd = pos.shift()
-  // `open --help` used to run a real (billed) review. Help is checked on the raw argv so `--no-probe -h` (parsed as the
-  // value of --no-probe) cannot slip through; a literal "-h" option value is not supported.
-  const raw = process.argv.slice(2)
-  if (raw.some((a) => a === '-h' || a === '--help' || a.startsWith('--help=')) || raw[0] === 'help') { console.log(USAGE); process.exit(0) }
   try {
     switch (cmd) {
       case 'init': cmdInit(opts); break
