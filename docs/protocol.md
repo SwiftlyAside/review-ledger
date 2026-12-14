@@ -51,7 +51,7 @@ Finding status: `open → fixed_claimed (author fix) → fixed_verified (accept_
 ```
 converged ⇔ no blocking finding is open/fixed_claimed/rejected_by_author/disputed
             ∧ clean_streak ≥ clean_rounds_required   (clean = no new blocking, no fix_insufficient, no maintain, no reopen)
-escalated ⇔ every remaining blocking finding is disputed          → user decides
+escalated ⇔ all remaining blockers are disputed, explicit escalation, or drift on resume → user decides
 capped    ⇔ round ≥ max_rounds and not converged                  → user decides
 stalled   ⇔ same open set, same HEAD, zero transitions, no new blocking, two rounds in a row → user decides
 ```
@@ -59,7 +59,7 @@ stalled   ⇔ same open set, same HEAD, zero transitions, no new blocking, two r
 - Only `blocking` severities (default P0, P1) hold the loop. After convergence, `reply` still records an author action on each unanswered non-blocking finding (P2/P3 by default). The run stays converged and `round` is refused. These actions receive no further reviewer verdict.
 - `maintain` twice on the same id freezes it as `disputed`; a third argument is not opened.
 - `reopen` is accepted only on frozen or verified items and only with more than 20 characters of new evidence; anything else is discarded.
-- A failed request leaves the round uncounted. The probe, initial review, resumed reviews and corrective requests each get up to three attempts. The CLI checks the last JSONL `error` or `turn.failed` event, falling back to the last five nonempty stderr lines after filtering out rmcp errors, skill load failures and reconnect notices. Only overload, capacity, rate-limit or HTTP 5xx failures trigger retries. Status codes require HTTP context. Round failures identify the events file for the failed attempt. Delays start at 5 and 10 seconds respectively, each with random jitter of less than the base delay. Each attempt gets fresh reply and event paths (`.a2`, `.a3`, …) and keeps earlier artifacts.
+- A failed request leaves the round uncounted. The probe, initial review, resumed reviews and corrective requests each get up to three attempts. The CLI checks the last JSONL `error` or `turn.failed` event, falling back to the last five nonempty stderr lines after filtering out rmcp errors, skill load failures and reconnect notices. Only overload, capacity, rate-limit or HTTP 5xx failures trigger retries. Status codes require HTTP context. Round failures identify the events file for the failed attempt. Delays start at 5 and 10 seconds respectively, each with random jitter of less than the base delay. Each attempt gets fresh reply and event paths (`.a2`, `.a3`, …) and keeps earlier artifacts. The CLI clears the selected reply path before launching Codex.
 - The cumulative execution budget per reviewer request is attempts × `timeout_ms`, up to 60 minutes by default, plus backoff. A corrective request has its own budget, so a round with a correction can take up to 120 minutes plus backoff and gate time. The separate sandbox probe allows up to three 30-second attempts plus backoff.
 - Timeouts and schema errors alone do not trigger retries. A timeout is salvaged only when the stream contains `turn.completed` and that attempt's output passes the same schema checks as a normal reply.
 - An unanswered reply id is a protocol violation: the ledger is left untouched, the request is re-sent once with the violation named; if still unanswered the round is not counted.
@@ -76,14 +76,23 @@ codex exec -m gpt-6.3-astra -c 'model_reasoning_effort="high"' -s read-only -C "
   --json --output-schema templates/review.schema.json -o .review/runs/<run>/r1.reply.json - < .review/runs/<run>/r1.request.md
 ```
 
-R2+ resumes the same thread with the saved model. The sandbox is inherited.
+R2+ resumes the same thread. Without explicit settings, `resume` falls back to the machine's model and sandbox defaults. The CLI passes the saved model with `-m` and the saved sandbox with `sandbox_mode` because `resume` does not accept `-s`.
 
 ```sh
-codex exec resume "$THREAD" -m "$SAVED_MODEL" -c 'model_reasoning_effort="high"' \
+codex exec resume "$THREAD" -m "$SAVED_MODEL" -c 'model_reasoning_effort="high"' -c 'sandbox_mode="read-only"' \
   --json --output-schema templates/review.schema.json -o .review/runs/<run>/r2.reply.json - < .review/runs/<run>/r2.request.md
 ```
 
-R1 requires a thread id from `thread.started`. If a resume reports an id, it must match the saved one or the round fails without changing the ledger. The CLI records the actual effort in each history entry. R1 uses `effort_open`. Later rounds use `effort_round`, except the round immediately after a `reopen`, which uses `effort_reopen`. All three default to `high`. A CLI override applies to that round only, up to `xhigh`. With `codex_sandbox: "danger-full-access"` the CLI adds `-c approval_policy="never"`.
+R1 saves the thread ID from `thread.started`. A resumed reply with a missing or different ID fails immediately without a retry. With `codex_sandbox: "danger-full-access"`, the CLI adds `-c 'approval_policy="never"'` on open and every resume.
+
+R1 uses `effort_open`. Later rounds use `effort_round`, except for the one round immediately after a `reopen`, which uses `effort_reopen`. All three default to `high`. An `--effort` override applies only to the current round. The maximum is `xhigh`. The CLI refuses `max` and records the effort it sent in `history[].effort`.
+
+Before applying any reply, including a retry or correction, the CLI reads the thread's rollout at `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl` (`CODEX_HOME` defaults to `~/.codex`). It counts `turn_context` entries before and after each attempt and compares the new entry's model, effort and sandbox with the pinned settings. Concurrent resumes of the same thread are unsupported.
+
+- Drift discards the reply and leaves the round uncounted. R1 opens no run. On resume, the drifted turn stays in the thread, so the run becomes `escalated`. Close it and open a new run.
+- The CLI records observed settings in `history[].reviewer`. If the rollout, a new `turn_context` or any required field is missing, it warns `UNVERIFIED`, records `verified: false` and proceeds.
+- For ledgers opened by 0.2.1 or earlier, the CLI recovers and saves `reviewer.sandbox` from the first `turn_context` in the oldest rollout. If recovery fails, it refuses the round without substituting the current configuration.
+- Schema failures never trigger automatic retries. If you manually rerun `round`, a malformed reply from a completed turn can still be in the thread's context.
 
 ## 6. Transports
 

@@ -25,14 +25,20 @@ node "$PLUGIN/scripts/review-ledger.mjs" round
 
 In Claude Code just say "run the review loop" — the `review-ledger` skill knows the path.
 
+Use `help`, `-h` or `--help` to print usage without starting a review.
+
 ## How it converges
 
 | status | meaning |
 |---|---|
 | `converged` | no unresolved P0/P1 and the last round was clean |
-| `escalated` | every remaining blocking finding is `disputed` → user decides |
+| `escalated` | all remaining blockers are disputed, the author escalated, or a resumed reviewer turn drifted |
 | `capped` | `max_rounds` (3) reached → user decides |
 | `stalled` | same open set, same HEAD, no transitions for two rounds → user decides |
+
+After convergence, you can still answer pending P2/P3 findings under the default blocking rules. These replies keep the run converged and receive no further review.
+
+The CLI pins the model, effort and sandbox on every call and checks each reply against the thread's new `turn_context`. Drift discards the reply. R1 opens no run, and a resumed run escalates. Missing data triggers an `UNVERIFIED` warning. The ledger records the selected effort in `history[].effort` and the verification result and observed settings in `history[].reviewer`.
 
 Details: [docs/protocol.md](docs/protocol.md) · 한국어: [docs/protocol.ko.md](docs/protocol.ko.md)
 
@@ -40,13 +46,13 @@ Details: [docs/protocol.md](docs/protocol.md) · 한국어: [docs/protocol.ko.md
 
 | key | default | notes |
 |---|---|---|
-| `reviewer.model` / `effort_open` / `effort_round` / `effort_reopen` | `gpt-6.3-astra` / `high` / `high` / `high` | explicit each round, up to `xhigh` |
+| `reviewer.model` / `effort_open` / `effort_round` / `effort_reopen` | `gpt-6.3-astra` / `high` / `high` / `high` | `effort_reopen` applies only to the round after a reopen. Maximum effort is `xhigh` |
 | `reviewer.probe_model` | `gpt-5.6-terra` | used only by the 30-second sandbox probe |
 | `base` | `origin/main` | diff is `git diff $(git merge-base base HEAD)` |
 | `blocking` | `["P0","P1"]` | only these hold the loop |
-| `max_rounds` / `clean_rounds_required` / `timeout_ms` | `3` / `1` / `1200000` | timeout per attempt, up to three attempts per request plus backoff |
+| `max_rounds` / `clean_rounds_required` / `timeout_ms` | `3` / `1` / `1200000` | timeout per attempt. Only transient service failures trigger retries, up to three attempts per request plus backoff |
 | `transport` | `sandbox` | `sandbox`: reviewer runs a `git diff` limited to the in-scope tracked files itself (read-only); untracked in-scope files are listed for full reads. `inline`: diff + file bodies are embedded and the reviewer is told to use no tools |
-| `codex_sandbox` | `read-only` | set `danger-full-access` only if read-only exec is broken on your machine; `approval_policy=never` is then added |
+| `codex_sandbox` | `read-only` | resumes pin the saved sandbox with `sandbox_mode`. Use `danger-full-access` only if read-only exec is broken. It adds `approval_policy=never` on open and resume |
 | `probe` | `true` | sandbox liveness check before `open` (sandbox transport only) |
 | `inline_max_bytes` | `400000` | per-round diff and file budget. Only tracked bodies can be trimmed |
 | `gate_tail_bytes` | `4000` | how much of each gate's output the reviewer sees |
@@ -57,7 +63,7 @@ Details: [docs/protocol.md](docs/protocol.md) · 한국어: [docs/protocol.ko.md
 
 ## Hooks
 
-- **Stop**: blocks ending the turn while the ledger is `open` with unresolved blocking findings (tells you the next command). Passes when the run needs the user.
+- **Stop** blocks ending the turn while the ledger is `open` with unresolved blocking findings. Its hint lists all pending author replies. It passes when the run needs the user.
 - **PostToolUse** (Edit/Write/MultiEdit): reminds you to reply when you edit a file an open finding points at.
 
 Both are inert in repos that never ran `init`. Do not enable the codex companion plugin's own Stop review gate alongside this one — re-reviewing on every stop without a ledger is what causes infinite ping-pong.

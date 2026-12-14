@@ -51,7 +51,7 @@ RL status | escalate [--note] | close [--note]
 ```
 converged ⇔ 차단 지적 중 open·fixed_claimed·rejected_by_author·disputed 가 0
             ∧ clean_streak ≥ clean_rounds_required   (clean = 새 차단 0 ∧ fix_insufficient 0 ∧ maintain 0 ∧ reopen 0)
-escalated ⇔ 남은 차단 지적이 전부 disputed                       → 사용자 판정
+escalated ⇔ 남은 차단 지적이 전부 disputed, 명시적 escalate 또는 재개 시 설정 불일치                       → 사용자 판정
 capped    ⇔ round ≥ max_rounds 이고 미수렴                        → 사용자 판정
 stalled   ⇔ 열린 집합·HEAD 동일 ∧ 전이 0 ∧ 새 차단 0 이 두 회전 연속 → 사용자 판정
 ```
@@ -59,7 +59,7 @@ stalled   ⇔ 열린 집합·HEAD 동일 ∧ 전이 0 ∧ 새 차단 0 이 두 �
 - `blocking`에 지정한 심각도(기본 P0·P1)만 수렴을 막는다. 수렴 후에도 아직 답하지 않은 비차단 지적(기본 P2·P3)에 `reply`로 회신할 수 있다. 상태는 `converged`로 유지되고 `round`는 거부되므로 추가 판정은 없다.
 - 같은 ID에 `maintain` 두 번이면 `disputed`로 굳고 세 번째 논쟁은 열지 않는다.
 - `reopen`은 동결·검증 항목에 20자 초과 새 근거가 있을 때만 받고, 아니면 버린다.
-- 요청이 실패하면 회전 수에 넣지 않는다. 프로브와 최초 리뷰, 후속 리뷰, 누락된 판정에 대한 재요청은 각각 최대 세 번 시도한다. JSONL에서 마지막 `error` 또는 `turn.failed` 이벤트를 확인한다. 둘 다 없으면 stderr에서 빈 줄, rmcp 오류, 스킬 로드 실패, 재연결 안내를 제외한 마지막 다섯 줄을 확인한다. 과부하, 용량 부족, 요청 한도 초과, HTTP 5xx 오류가 있을 때만 재시도한다. 숫자만으로는 HTTP 상태 코드로 판단하지 않는다. 회전이 실패하면 해당 시도의 이벤트 파일 경로를 표시한다. 대기 시간은 각각 5초와 10초이며 매번 해당 시간 미만의 무작위 지연을 더한다. 시도마다 응답과 이벤트를 별도 파일(`.a2`, `.a3` 등)에 저장한다.
+- 요청이 실패하면 회전 수에 넣지 않는다. 프로브와 최초 리뷰, 후속 리뷰, 누락된 판정에 대한 재요청은 각각 최대 세 번 시도한다. JSONL에서 마지막 `error` 또는 `turn.failed` 이벤트를 확인한다. 둘 다 없으면 stderr에서 빈 줄, rmcp 오류, 스킬 로드 실패, 재연결 안내를 제외한 마지막 다섯 줄을 확인한다. 과부하, 용량 부족, 요청 한도 초과, HTTP 5xx 오류가 있을 때만 재시도한다. 숫자만으로는 HTTP 상태 코드로 판단하지 않는다. 회전이 실패하면 해당 시도의 이벤트 파일 경로를 표시한다. 대기 시간은 각각 5초와 10초이며 매번 해당 시간 미만의 무작위 지연을 더한다. 시도마다 새 응답 경로를 먼저 비우고 응답과 이벤트를 별도 파일(`.a2`, `.a3` 등)에 저장한다.
 - 요청별 누적 실행 시간 한도는 시도 횟수 × `timeout_ms`다. 기본 설정에서 요청당 최대 60분, 판정 누락으로 재요청까지 하면 회전당 최대 120분이며 대기 시간과 게이트 실행 시간은 별도다. 프로브는 한 번에 30초씩 최대 세 번 시도한다.
 - 타임아웃이나 스키마 오류만으로는 재시도하지 않는다. 타임아웃이 발생해도 `turn.completed`가 있고 해당 시도의 응답이 일반 응답과 같은 스키마 검사를 통과하면 채택하고 salvaged로 기록한다.
 - 미답 회신 ID는 프로토콜 위반이다. 원장을 건드리지 않고 위반을 명시해 한 번 재요청하고, 그래도 미답이면 회전을 세지 않는다.
@@ -76,14 +76,23 @@ codex exec -m gpt-6.3-astra -c 'model_reasoning_effort="high"' -s read-only -C "
   --json --output-schema templates/review.schema.json -o .review/runs/<run>/r1.reply.json - < .review/runs/<run>/r1.request.md
 ```
 
-R2부터는 저장한 모델을 명시해 같은 스레드를 이어 간다. 샌드박스 설정은 상속한다.
+R2부터는 같은 스레드를 이어 간다. `resume`은 모델과 샌드박스를 생략하면 머신 기본값을 쓴다. CLI는 매번 저장한 모델을 `-m`으로 고정한다. `resume`에서는 `-s`를 쓸 수 없어 저장한 샌드박스를 `sandbox_mode`로 지정한다.
 
 ```sh
-codex exec resume "$THREAD" -m "$SAVED_MODEL" -c 'model_reasoning_effort="high"' \
+codex exec resume "$THREAD" -m "$SAVED_MODEL" -c 'model_reasoning_effort="high"' -c 'sandbox_mode="read-only"' \
   --json --output-schema templates/review.schema.json -o .review/runs/<run>/r2.reply.json - < .review/runs/<run>/r2.request.md
 ```
 
-R1에서 `thread.started`의 스레드 ID를 저장한다. 이후 `resume`이 반환한 ID가 저장한 값과 다르면 원장을 변경하지 않고 중단한다. R1은 `effort_open`, 이후에는 `effort_round`를 쓴다. `reopen` 직후 한 회전에만 `effort_reopen`을 쓴다. 기본값은 모두 `high`이며 `--effort`로 해당 회전에 한해 최대 `xhigh`까지 지정할 수 있다. 회전 이력에는 실제 사용한 값을 기록한다. `codex_sandbox: "danger-full-access"`면 CLI가 `-c approval_policy="never"`를 덧붙인다.
+R1에서 `thread.started`의 스레드 ID를 저장한다. 이후 응답에 ID가 없거나 저장한 ID와 다르면 재시도 없이 응답을 버린다. `codex_sandbox: "danger-full-access"`면 첫 호출과 이후 모든 호출에 `-c 'approval_policy="never"'`를 추가한다.
+
+R1은 `effort_open`, 이후에는 `effort_round`를 쓴다. `reopen` 직후 한 회전에만 `effort_reopen`을 쓴다. 기본값은 모두 `high`다. `--effort`로 한 회전에 한해 최대 `xhigh`까지 지정할 수 있다. `max`는 허용하지 않는다. 실제 요청에 쓴 값은 `history[].effort`에 남긴다.
+
+CLI는 재시도와 판정 누락에 따른 재요청을 포함해 매번 응답을 반영하기 전에 스레드의 rollout 파일(`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl`, 기본 경로는 `~/.codex`)을 읽는다. 호출 전후의 `turn_context` 개수를 비교해 이번 시도에서 추가된 모델·effort·샌드박스를 확인한다. 같은 스레드를 동시에 재개할 수 없다.
+
+- 지정한 값과 다르면 응답을 버리고 회전 수에 넣지 않는다. R1이면 새 리뷰를 시작하지 않는다. 이후 회전이면 해당 턴이 스레드에 남으므로 상태를 `escalated`로 바꾼다. `close` 후 새로 `open`한다.
+- 확인한 값은 `history[].reviewer`에 기록한다. rollout이나 새 `turn_context`가 없거나 필드가 누락되면 `UNVERIFIED` 경고를 출력하고 `verified: false`로 기록한 뒤 진행한다.
+- 0.2.1 이하에서 시작한 리뷰의 경우 가장 오래된 rollout 파일의 첫 `turn_context`에서 `reviewer.sandbox`를 복원해 저장한다. 복원할 수 없으면 현재 설정을 대신 쓰지 않고 회전을 중단한다.
+- 스키마 위반 응답은 자동으로 재시도하지 않는다. 사용자가 같은 스레드에서 다시 `round`를 실행하면 이전 응답이 문맥에 남아 있을 수 있다.
 
 ## 6. 전송 방식(transport)
 
@@ -106,7 +115,7 @@ R1에서 `thread.started`의 스레드 ID를 저장한다. 이후 `resume`이 �
 
 ## 9. 훅
 
-- **Stop**: 원장이 `open`이고 차단 지적이 남았으면 턴을 끝낼 수 없다. 차단 사유에 다음 명령이 적힌다. `capped`·`escalated`·`stalled`는 stderr에 알리고 통과. `stop_hook_active`·원장 없음·파싱 실패는 무음 통과.
+- **Stop**: 원장이 `open`이고 차단 지적이 남았으면 턴을 끝낼 수 없다. 안내에는 저자가 회신할 모든 지적과 다음 명령이 표시된다. `capped`·`escalated`·`stalled`는 stderr에 알리고 통과. `stop_hook_active`·원장 없음·파싱 실패는 무음 통과.
 - **PostToolUse(Edit | Write | MultiEdit)**: open·fixed_claimed·rejected_by_author 지적이 가리키는 파일을 편집하면 다음 회전 전에 회신하라는 상기를 넣는다. 원장은 바꾸지 않는다.
 - 둘 다 `<repo>/.review/ledger.json`만 읽으므로 `init` 안 한 레포에서는 아무 일도 하지 않는다.
 - 다른 Stop 시점 재리뷰 게이트(예: Codex 컴패니언 플러그인의 것)를 함께 켜지 않는다. 원장 없이 매 stop마다 재리뷰하는 것이 무한 핑퐁의 원인이다.
