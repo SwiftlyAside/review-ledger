@@ -22,8 +22,11 @@ function main() {
   }
   const bo = l.findings.filter((f) => l.config.blocking.includes(f.severity) && !CLOSED.has(f.status))
   if (!bo.length) return
-  const awaiting = bo.filter((f) => f.status === 'open').map((f) => f.id)
-  const reason = `Review loop not converged (run ${l.run_id}, round ${l.round}/${l.config.max_rounds}): blocking findings ${bo.map((f) => `${f.id}(${f.severity}:${f.status})`).join(', ')}. ${awaiting.length ? `First reply: node "${CLI}" reply ${awaiting[0]} <fix|reject|dispute> …, then ` : ''}node "${CLI}" round. To hand the decision to the user: node "${CLI}" escalate.`
+  const awaiting = l.findings.filter((f) => f.status === 'open').map((f) => f.id)
+  const next = awaiting.length
+    ? `Reply to ${awaiting.join(', ')} before the next round. Start with node "${CLI}" reply ${awaiting[0]} <fix|reject|dispute> …`
+    : `Run node "${CLI}" round`
+  const reason = `Review loop not converged (run ${l.run_id}, round ${l.round}/${l.config.max_rounds}): blocking findings ${bo.map((f) => `${f.id}(${f.severity}:${f.status})`).join(', ')}. ${next}. To hand the decision to the user: node "${CLI}" escalate.`
   process.stdout.write(JSON.stringify({ decision: 'block', reason }))
 }
 try { main() } catch { /* silent pass */ }

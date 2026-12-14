@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { globToRegExp, matchScope, resolveScope, changedFiles, mergeBase, collectInline, sandboxDiffCommand, sandboxTarget } from '../scripts/lib/payload.mjs'
+import { globToRegExp, matchScope, resolveScope, changedFiles, mergeBase, collectInline, diffText, sandboxDiffCommand, sandboxTarget } from '../scripts/lib/payload.mjs'
 import { mergeConfig } from '../scripts/lib/config.mjs'
 import { makeRepo, write } from './helpers/tmp-repo.mjs'
 
@@ -79,4 +79,38 @@ test('sandboxTarget: scope include survives, untracked in-scope files are listed
   assert.deepEqual(shown, ['pages/[id].tsx'])
   const onlyNew = sandboxTarget(root, 'main', ['src/c.js'])
   assert.equal(onlyNew.diffCommand, null); assert.deepEqual(onlyNew.untracked, ['src/c.js'])
+})
+
+test('tracked non-UTF-8 changes stay readable in a delta without full file bodies', () => {
+  const { root } = makeRepo()
+  write(root, 'README.md', Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]))
+  const delta = collectInline({ root, from: 'HEAD', files: ['README.md'], delta: true, maxBytes: 1000 })
+  assert.match(delta.diff, /\+ÇÑ±Û/)
+  assert.match(delta.diff, /\(non-UTF-8, shown as latin1\)/)
+  assert.doesNotMatch(delta.diff, /�/)
+  assert.deepEqual(delta.files, [])
+})
+
+test('only NULs within the first 8192 bytes mark files as binary', () => {
+  const { root } = makeRepo()
+  write(root, 'inside', 'a'.repeat(8191) + '\0')
+  write(root, 'outside', 'a'.repeat(8192) + '\0')
+  const { files } = collectInline({ root, from: 'HEAD', files: ['inside', 'outside'], maxBytes: 100000 })
+  assert.deepEqual(files.map((f) => f.binary), [true, false])
+})
+
+test('inline diff treats bracketed paths literally', () => {
+  const { root, run } = makeRepo()
+  write(root, 'pages/[id].tsx', 'target\n')
+  write(root, 'pages/i.tsx', 'sibling\n')
+  run(['add', 'pages'])
+  const diff = diffText(root, 'HEAD', ['pages/[id].tsx'])
+  assert.match(diff, /\+target/)
+  assert.doesNotMatch(diff, /sibling/)
+})
+
+test('inline diff and file discovery surface Git failures', () => {
+  const { root } = makeRepo()
+  assert.throws(() => diffText(root, 'missing-ref', ['README.md']), /missing-ref/)
+  assert.throws(() => changedFiles(root, 'missing-ref', {}), /missing-ref/)
 })

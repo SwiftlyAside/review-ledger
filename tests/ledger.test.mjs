@@ -15,10 +15,10 @@ test('bootstrapLedger: idle with config subset', () => {
 })
 
 test('validateReply catches schema violations', () => {
-  assert.equal(validateReply({ verdict: 'approve', findings: [], replies: [] }), null)
-  assert.match(validateReply({ verdict: 'yes', findings: [], replies: [] }), /verdict/)
-  assert.match(validateReply({ verdict: 'approve', findings: [finding({ severity: 'high' })], replies: [] }), /severity/)
-  assert.match(validateReply({ verdict: 'approve', findings: [], replies: [{ id: 'F1', verdict: 'lgtm', reason: '' }] }), /F1:lgtm/)
+  assert.equal(validateReply({ summary: '', verdict: 'approve', findings: [], replies: [] }), null)
+  assert.match(validateReply({ summary: '', verdict: 'yes', findings: [], replies: [] }), /verdict/)
+  assert.match(validateReply({ summary: '', verdict: 'approve', findings: [finding({ severity: 'high' })], replies: [] }), /severity/)
+  assert.match(validateReply({ summary: '', verdict: 'approve', findings: [], replies: [{ id: 'F1', verdict: 'lgtm', reason: '' }] }), /F1:lgtm/)
 })
 
 test('findDuplicate: same file + anchor containment or title Jaccard ≥ 0.6', () => {
@@ -89,4 +89,26 @@ test('renderMd includes status line, findings table, history table', () => {
   assert.match(md, /status: \*\*open\*\* · round 1\/3/)
   assert.match(md, /\| F1 \| P1 \| open \| src\/a\.js:1 \|/)
   assert.match(md, /\| 1 \| 1 \| 1 \| 1 \|  \| abcdef0 \|/)
+})
+
+test('validateReply requires every schema field and checks nested values', () => {
+  const valid = { verdict: 'approve', summary: 'ok', findings: [finding()], replies: [{ id: 'F1', verdict: 'withdraw', reason: 'ok' }] }
+  assert.equal(validateReply(valid), null)
+  for (const key of ['findings', 'replies', null]) {
+    for (const field of Object.keys(key ? valid[key][0] : valid)) {
+      const copy = structuredClone(valid)
+      delete (key ? copy[key][0] : copy)[field]
+      assert.ok(validateReply(copy), field)
+    }
+  }
+  for (const f of [null, finding({ confidence: 2 }), finding({ line_start: 0 }), finding({ line_end: 1.2 }), finding({ evidence_kind: 'guess' })]) {
+    assert.ok(validateReply({ ...valid, findings: [f] }))
+  }
+})
+
+test('validateReply rejects malformed objects without coercing nested data', () => {
+  const valid = { verdict: 'approve', summary: 'ok', findings: [], replies: [] }
+  assert.ok(validateReply({ ...valid, findings: [{ toString: null }] }))
+  assert.ok(validateReply({ ...valid, replies: [{ id: { toString: null } }] }))
+  assert.ok(validateReply({ ...valid, '': true }))
 })

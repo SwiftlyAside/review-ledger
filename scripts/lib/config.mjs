@@ -1,12 +1,12 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+export const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh'])
 export const TRANSPORTS = new Set(['sandbox', 'inline'])
 export const SANDBOXES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
 
 export const DEFAULT_CONFIG = Object.freeze({
-  reviewer: Object.freeze({ engine: 'codex', model: 'gpt-5.6-sol', effort_open: 'xhigh', effort_round: 'medium', effort_reopen: 'high', probe_model: 'gpt-5.6-terra' }),
+  reviewer: Object.freeze({ engine: 'codex', model: 'gpt-6.3-astra', effort_open: 'high', effort_round: 'high', effort_reopen: 'high', probe_model: 'gpt-5.6-terra' }),
   base: 'origin/main',
   blocking: ['P0', 'P1'],
   max_rounds: 3,

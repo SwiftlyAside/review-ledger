@@ -1,6 +1,6 @@
 # review-ledger
 
-A Claude Code plugin that turns one-way code review into a converging loop. Claude authors, Codex (`gpt-5.6-sol` by default) reviews, and a per-repo ledger gives every finding an id, forces the author to answer each one (`fix` / `reject` / `dispute` / `defer`), resumes the *same* reviewer thread every round, and stops at a hard round cap. One-way review loops were measured at 10–20 rounds; the ledger loop converges in 2–3.
+A Claude Code plugin that turns one-way code review into a converging loop. Claude authors, Codex reviews with a configurable model, and a per-repo ledger gives every finding an id, forces the author to answer each one (`fix` / `reject` / `dispute` / `defer`), resumes the *same* reviewer thread every round, and stops at a hard round cap. One-way review loops were measured at 10–20 rounds; the ledger loop converges in 2–3.
 
 ## Install
 
@@ -40,15 +40,15 @@ Details: [docs/protocol.md](docs/protocol.md) · 한국어: [docs/protocol.ko.md
 
 | key | default | notes |
 |---|---|---|
-| `reviewer.model` / `effort_open` / `effort_round` / `effort_reopen` | `gpt-5.6-sol` / `xhigh` / `medium` / `high` | always pinned explicitly |
+| `reviewer.model` / `effort_open` / `effort_round` / `effort_reopen` | `gpt-6.3-astra` / `high` / `high` / `high` | explicit each round, up to `xhigh` |
 | `reviewer.probe_model` | `gpt-5.6-terra` | used only by the 30-second sandbox probe |
 | `base` | `origin/main` | diff is `git diff $(git merge-base base HEAD)` |
 | `blocking` | `["P0","P1"]` | only these hold the loop |
-| `max_rounds` / `clean_rounds_required` / `timeout_ms` | `3` / `1` / `1200000` | |
+| `max_rounds` / `clean_rounds_required` / `timeout_ms` | `3` / `1` / `1200000` | timeout per attempt, up to three attempts per request plus backoff |
 | `transport` | `sandbox` | `sandbox`: reviewer runs a `git diff` limited to the in-scope tracked files itself (read-only); untracked in-scope files are listed for full reads. `inline`: diff + file bodies are embedded and the reviewer is told to use no tools |
 | `codex_sandbox` | `read-only` | set `danger-full-access` only if read-only exec is broken on your machine; `approval_policy=never` is then added |
 | `probe` | `true` | sandbox liveness check before `open` (sandbox transport only) |
-| `inline_max_bytes` | `400000` | inline payload cap; trims to diff-only, then aborts |
+| `inline_max_bytes` | `400000` | per-round diff and file budget. Only tracked bodies can be trimmed |
 | `gate_tail_bytes` | `4000` | how much of each gate's output the reviewer sees |
 | `exclude` | ledger, `ledger.md`, `runs/**` under `.review` | never reviewed. The committed `.review/config.json` and rubrics stay reviewable — a first-segment exclude like `.review` would hide them |
 | `scopes` | `{}` | `{ "docs": { "include": ["docs/**"], "exclude": [] } }` → `open --scope docs` |

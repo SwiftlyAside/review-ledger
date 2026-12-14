@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeRepo, write } from './helpers/tmp-repo.mjs'
 import { cli, scenario, ledger, calls, finding, reply } from './helpers/cli.mjs'
@@ -98,9 +98,10 @@ test('(d) unanswered reply → re-request once with protocol violation; still un
   assert.equal(cli(root, ['reply', 'F1', 'fix', '--evidence', 'e']).code, 0)
   const r = cli(root, ['round'])
   assert.equal(r.code, 1); assert.match(r.out, /did not answer F1/)
+  assertEventsPath(root, r, 'r2.events.jsonl.a2')
   assert.equal(calls(root), 3)
   const l = ledger(root); assert.equal(l.round, 1); assert.equal(l.findings[0].status, 'fixed_claimed')
-  assert.match(readFileSync(join(root, '.review', 'runs', l.run_id, 'r2.reply.json.request.txt'), 'utf8'), /## Protocol violation/)
+  assert.match(readFileSync(join(root, '.review', 'runs', l.run_id, 'r2.reply.json.a2.request.txt'), 'utf8'), /## Protocol violation/)
 })
 
 test('(e) inline transport: payload inlined with tooling block; over cap aborts before calling codex; round sends delta', () => {
@@ -156,4 +157,223 @@ test('scope rubric: missing file dies, present file reaches R1 and the next roun
   assert.equal(cli(root, ['reply', 'F1', 'fix', '--evidence', 'e']).code, 0)
   assert.equal(cli(root, ['round']).code, 0)
   assert.match(readFileSync(join(root, '.review', 'runs', l.run_id, 'r2.request.md'), 'utf8'), /SCOPE-RULES/)
+})
+
+const artifact = (root, name) => readFileSync(join(root, '.review', 'runs', ledger(root).run_id, name), 'utf8')
+function assertEventsPath(root, result, filename) {
+  const path = join(root, '.review', 'runs', ledger(root).run_id, filename)
+  assert.ok(existsSync(path), path)
+  assert.ok(result.out.includes(`Events: ${path}`), result.out)
+}
+const accepted = { id: 'F1', verdict: 'accept_fix', reason: 'ok' }
+const fix = (root) => assert.equal(cli(root, ['reply', 'F1', 'fix', '--evidence', 'tests pass']).code, 0)
+
+test('converged runs accept pending P2/P3 replies without another round', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding({ severity: 'P2' }), finding({ severity: 'P3', file: 'src/b.js' })])])
+  assert.equal(cli(root, ['open']).code, 0)
+  assert.equal(ledger(root).status, 'converged')
+  fix(root)
+  const r = cli(root, ['reply', 'F2', 'defer', '--reason', 'ticket'])
+  assert.equal(r.code, 0, r.out)
+  assert.doesNotMatch(r.out, /" round/)
+  assert.equal(ledger(root).status, 'converged')
+  assert.deepEqual(ledger(root).findings.map((f) => f.author.action), ['fix', 'defer'])
+  assert.equal(cli(root, ['reply', 'F2', 'defer', '--reason', 'again']).code, 1)
+  assert.equal(cli(root, ['round']).code, 1)
+  assert.equal(calls(root), 1)
+})
+
+test('trimmed R1 preserves untracked bodies or aborts', () => {
+  const { root } = repoWithChange({ transport: 'inline', inline_max_bytes: 5000 })
+  write(root, 'src/a.js', 'a'.repeat(3000))
+  write(root, 'src/new.js', 'must survive trimming')
+  scenario(root, [reply()])
+  const r = cli(root, ['open'])
+  assert.equal(r.code, 0, r.out)
+  const req = artifact(root, 'r1.request.md')
+  assert.ok(!req.includes('## File: src/a.js'))
+  assert.ok(req.includes('must survive trimming'))
+  write(root, 'src/new.js', '한'.repeat(2000))
+  assert.match(cli(root, ['open']).out, /inline_max_bytes/)
+  assert.equal(calls(root), 1)
+})
+
+test('inline rounds refresh untracked files and mark deletions', () => {
+  const { root } = repoWithChange({ transport: 'inline' })
+  write(root, 'src/new.js', 'first body')
+  write(root, 'src/gone.js', 'temporary')
+  scenario(root, [reply([finding()]), reply([], [accepted])])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  write(root, 'src/new.js', 'updated body')
+  unlinkSync(join(root, 'src/gone.js'))
+  assert.equal(cli(root, ['round']).code, 0)
+  const req = artifact(root, 'r2.request.md')
+  assert.ok(req.includes('updated body'))
+  assert.ok(req.includes('## File: src/gone.js\n(deleted)'))
+})
+
+test('inline R2 refuses oversized evidence before calling Codex', () => {
+  const { root } = repoWithChange({ transport: 'inline', inline_max_bytes: 1000 })
+  scenario(root, [reply([finding()]), reply([], [accepted])])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  write(root, 'src/new.js', '한'.repeat(400))
+  const r = cli(root, ['round'])
+  assert.equal(r.code, 1, r.out)
+  assert.match(r.out, /inline_max_bytes/)
+  assert.equal(calls(root), 1)
+  assert.equal(ledger(root).round, 1)
+})
+
+test('open and round accept --effort xhigh and refuse max', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding()]), reply([], [accepted])])
+  assert.match(cli(root, ['open', '--effort', 'max']).out, /effort max is not allowed/)
+  assert.equal(cli(root, ['open', '--effort', 'xhigh']).code, 0)
+  fix(root)
+  assert.match(cli(root, ['round', '--effort', 'max']).out, /effort max is not allowed/)
+  assert.equal(cli(root, ['round', '--effort', 'xhigh']).code, 0)
+  assert.equal(calls(root), 2)
+})
+
+test('round never retries permanent failures', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding()]), { fail: 'invalid model' }, reply([], [accepted])])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  assert.equal(cli(root, ['round']).code, 1)
+  assert.equal(calls(root), 2)
+  assert.equal(ledger(root).round, 1)
+})
+
+test('corrective requests preserve the previous output and events', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding()]), reply(), reply([], [accepted])])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  assert.equal(cli(root, ['round']).code, 0)
+  assert.deepEqual(JSON.parse(artifact(root, 'r2.reply.json')).replies, [])
+  assert.deepEqual(JSON.parse(artifact(root, 'r2.reply.json.a2')).replies, [accepted])
+  assert.match(artifact(root, 'r2.events.jsonl.a2'), /thread.started/)
+})
+
+test('resume uses saved model and refuses a different thread', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding()]), { ...reply([], [accepted]), thread_id: 'other' }])
+  assert.equal(cli(root, ['open', '--model', 'saved']).code, 0)
+  fix(root)
+  const before = ledger(root)
+  const r = cli(root, ['round'])
+  assert.equal(r.code, 1)
+  assert.match(r.out, /thread.*t-fake.*other/)
+  assert.deepEqual(ledger(root), before)
+  const args = JSON.parse(artifact(root, 'r2.reply.json.args.json'))
+  assert.equal(args[args.indexOf('-m') + 1], 'saved')
+})
+
+test('reopen effort lasts one round and history records actual overrides', () => {
+  const { root } = repoWithChange({ max_rounds: 5, clean_rounds_required: 2, reviewer: { effort_round: 'low', effort_reopen: 'high' } })
+  scenario(root, [reply([finding()]), reply([], [accepted]), reply([], [{ id: 'F1', verdict: 'reopen', reason: 'new evidence at src/a.js:12' }]), reply([], [accepted]), reply()])
+  assert.equal(cli(root, ['open', '--effort', 'xhigh']).code, 0)
+  fix(root)
+  assert.equal(cli(root, ['round', '--effort', 'medium']).code, 0)
+  assert.equal(cli(root, ['round']).code, 0)
+  fix(root)
+  assert.equal(cli(root, ['round']).code, 0)
+  assert.equal(cli(root, ['round']).code, 0)
+  for (const [n, effort] of [[4, 'high'], [5, 'low']]) {
+    assert.ok(JSON.parse(artifact(root, 'r' + n + '.reply.json.args.json')).includes('model_reasoning_effort="' + effort + '"'))
+  }
+  assert.deepEqual(ledger(root).history.map((h) => h.effort), ['xhigh', 'medium', 'low', 'high', 'low'])
+})
+
+// Skip the synchronous backoff in the child CLI. The engine tests check the delays.
+const noWait = { NODE_OPTIONS: '--import=data:text/javascript,Atomics.wait=()=>0' }
+
+test('schema validation failure makes exactly one Codex call', () => {
+  const { root } = repoWithChange()
+  const invalid = reply()
+  delete invalid.reply.summary
+  scenario(root, [invalid, reply()])
+  const r = cli(root, ['open'], noWait)
+  assert.equal(calls(root), 1)
+  assert.equal(r.code, 1)
+  assert.match(r.out, /schema: .*summary/)
+  assert.equal(ledger(root).status, 'idle')
+})
+
+test('R1 and corrective requests retry transient failures', () => {
+  const { root } = repoWithChange()
+  scenario(root, [{ fail: 'capacity' }, reply([finding()]), reply(), { fail: 'overload' }, { fail: 'HTTP 502' }, reply([], [accepted])])
+  const r = cli(root, ['open'], noWait)
+  assert.equal(r.code, 0, r.out)
+  fix(root)
+  const next = cli(root, ['round'], noWait)
+  assert.equal(next.code, 0, next.out)
+  assert.equal(ledger(root).status, 'converged')
+  assert.equal(calls(root), 6)
+})
+
+test('round cannot reuse JSON from a failed attempt', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding()]), { fail: 'HTTP 503', ...reply([], [accepted]) }, {}])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  const r = cli(root, ['round'], noWait)
+  assert.equal(r.code, 1, r.out)
+  assert.match(r.out, /no output file/)
+  assertEventsPath(root, r, 'r2.events.jsonl.a2')
+  assert.equal(calls(root), 3)
+  assert.equal(ledger(root).round, 1)
+})
+
+test('failed corrective request reports its own events file after retry', () => {
+  const { root } = repoWithChange()
+  scenario(root, [reply([finding()]), reply(), { fail: 'HTTP 503' }, { fail: 'invalid model' }])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  const r = cli(root, ['round'], noWait)
+  assert.equal(r.code, 1)
+  assert.match(r.out, /re-request failed.*invalid model/)
+  assertEventsPath(root, r, 'r2.events.jsonl.a3')
+  assert.equal(ledger(root).round, 1)
+})
+
+test('inline open fits a 310 KiB untracked binary and marks tracked deletions', () => {
+  const { root } = repoWithChange()
+  write(root, 'src/new.png', Buffer.alloc(310 * 1024))
+  unlinkSync(join(root, 'README.md'))
+  scenario(root, [reply()])
+  const r = cli(root, ['open', '--transport', 'inline'])
+  assert.equal(r.code, 0, r.out)
+  const req = artifact(root, 'r1.reply.json.request.txt')
+  assert.ok(req.includes('## File: src/new.png\n(binary — omitted, 317440 B, sha256 879857cf8d0c)'))
+  assert.doesNotMatch(req, /base64|A{100}/)
+  assert.ok(req.includes('## File: README.md\n(deleted)'))
+})
+
+test('inline open includes EUC-KR text as latin1 with a note', () => {
+  const { root } = repoWithChange({ transport: 'inline' })
+  write(root, 'src/new.txt', Buffer.from([0xc7, 0xd1, 0xb1, 0xdb])) // 한글
+  scenario(root, [reply()])
+  assert.equal(cli(root, ['open']).code, 0)
+  const req = artifact(root, 'r1.reply.json.request.txt')
+  assert.ok(req.includes('## File: src/new.txt\n(non-UTF-8, shown as latin1)\n```\nÇÑ±Û\n```'))
+})
+
+test('inline open and round send tracked binary fingerprints even when text bodies are trimmed', () => {
+  const { root } = repoWithChange({ transport: 'inline', inline_max_bytes: 5000 })
+  write(root, 'src/a.js', 'a'.repeat(3000))
+  write(root, 'src/b.js', Buffer.from([0, 1, 2, 3]))
+  scenario(root, [reply([finding()]), reply([], [accepted])])
+  assert.equal(cli(root, ['open']).code, 0)
+  fix(root)
+  assert.equal(cli(root, ['round']).code, 0)
+  for (const round of [1, 2]) {
+    const req = artifact(root, `r${round}.request.md`)
+    assert.ok(req.includes('## File: src/b.js\n(binary — omitted, 4 B, sha256 054edec1d021)'))
+    assert.ok(!req.includes('## File: src/a.js'))
+  }
 })

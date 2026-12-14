@@ -18,6 +18,7 @@ writeFileSync(stateFile, String(n + 1))
 const step = scen[n]
 if (!step) { process.stderr.write('fake-codex: scenario exhausted\n'); process.exit(3) }
 writeFileSync(args[oIdx + 1] + '.request.txt', stdin)
+writeFileSync(args[oIdx + 1] + '.args.json', JSON.stringify(args))
+if (step.reply) writeFileSync(args[oIdx + 1], JSON.stringify(step.reply))
 if (step.fail) { process.stderr.write(step.fail + '\n'); process.exit(2) }
 process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: step.thread_id || 't-fake' }) + '\n')
-writeFileSync(args[oIdx + 1], JSON.stringify(step.reply))
