@@ -61,10 +61,16 @@ function rubrics() {
   if (!existsSync(RUBRIC_REPO)) die(`.review/rubric.md not found — run: ${HINT} init`)
   return { rubricCore: readFileSync(TEMPLATES.rubricCore, 'utf8'), rubricRepo: readFileSync(RUBRIC_REPO, 'utf8') }
 }
+function acceptsReply(l, f) {
+  return l.status === 'open' || (['converged', 'capped', 'escalated'].includes(l.status) && !isBlocking(l, f))
+}
+function pendingReplies(l) {
+  return l.findings.filter((f) => AWAITING_AUTHOR.has(f.status) && acceptsReply(l, f)).map((f) => f.id)
+}
 function printStatus(l) {
   console.log(renderMd(l))
   const bo = blockingOpen(l)
-  console.log(`→ status=${l.status}; blocking open=${bo.length}${bo.length ? ' (' + bo.map((f) => `${f.id}:${f.status}`).join(', ') + ')' : ''}; awaiting author=${l.findings.filter((f) => AWAITING_AUTHOR.has(f.status)).map((f) => f.id).join(',') || '-'}`)
+  console.log(`→ status=${l.status}; blocking open=${bo.length}${bo.length ? ' (' + bo.map((f) => `${f.id}:${f.status}`).join(', ') + ')' : ''}; awaiting author=${pendingReplies(l).join(',') || '-'}`)
 }
 function nextHint(l) {
   if (l.status === 'open') return `\nNext: reply to every open finding (${HINT} reply <id> <fix|reject|dispute|defer> …), then ${HINT} round`
@@ -166,10 +172,9 @@ function cmdReply(pos, opts) {
   if (!id || !AUTHOR_ACTIONS.has(action)) die('usage: reply <id> <fix|reject|dispute|defer> [--reason …] [--evidence …] [--commit sha]')
   const cfg = loadConfig(ROOT)
   const l = loadLedger(REVIEW, cfg)
-  if (!['open', 'converged'].includes(l.status)) die(`run is ${l.status}`)
   const f = l.findings.find((x) => x.id === id)
   if (!f) die(`${id} not found`)
-  if (l.status === 'converged' && isBlocking(l, f)) die('run is converged')
+  if (!acceptsReply(l, f)) die(`run is ${l.status}`)
   if (!AWAITING_AUTHOR.has(f.status)) die(`${id} is ${f.status} — not awaiting the author`)
   const reason = opts.reason || '', evidence = opts.evidence || ''
   if (action === 'fix' && !evidence && !opts.commit) die('fix needs --evidence (the verification you ran and its result) or --commit')
@@ -182,16 +187,16 @@ function cmdReply(pos, opts) {
   f.status = action === 'fix' ? 'fixed_claimed' : action === 'defer' ? 'deferred' : 'rejected_by_author'
   saveLedger(REVIEW, l)
   log(`${id} ← ${action} (${f.status})`)
-  const left = l.findings.filter((x) => AWAITING_AUTHOR.has(x.status)).map((x) => x.id)
+  const left = pendingReplies(l)
   if (left.length) console.log(`Still awaiting reply: ${left.join(', ')}`)
-  else console.log(l.status === 'converged' ? nextHint(l) : `All replied — ${HINT} round`)
+  else console.log(l.status === 'open' ? `All replied — ${HINT} round` : nextHint(l))
 }
 
 function cmdRound(opts) {
   const cfg = loadConfig(ROOT)
   const l = loadLedger(REVIEW, cfg)
   if (l.status !== 'open') die(`run is ${l.status}${l.status === 'idle' ? ` — run ${HINT} open first` : ''}`)
-  const pending = l.findings.filter((f) => AWAITING_AUTHOR.has(f.status)).map((f) => f.id)
+  const pending = pendingReplies(l)
   if (pending.length) die(`unanswered findings: ${pending.join(', ')} — the reply is the channel`)
   if (!l.reviewer?.thread_id) die('no reviewer thread id — run open again')
   const thread = l.reviewer.thread_id

@@ -36,7 +36,7 @@ Use `help`, `-h` or `--help` to print usage without starting a review.
 | `capped` | `max_rounds` (3) reached → user decides |
 | `stalled` | same open set, same HEAD, no transitions for two rounds → user decides |
 
-After convergence, you can still answer pending P2/P3 findings under the default blocking rules. These replies keep the run converged and receive no further review.
+In `converged`, `capped` and `escalated` runs, authors can still answer pending non-blocking findings (P2/P3 by default). These replies leave the run status unchanged and receive no further review. Capped and escalated runs still need a user decision.
 
 The CLI pins the model, effort and sandbox on every call and checks each reply against the thread's new `turn_context`. Drift discards the reply. R1 opens no run, and a resumed run escalates. Missing data triggers an `UNVERIFIED` warning. The ledger records the selected effort in `history[].effort` and the verification result and observed settings in `history[].reviewer`.
 

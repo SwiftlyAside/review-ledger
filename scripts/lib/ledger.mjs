@@ -135,7 +135,7 @@ export function computeStatus(l, { effort, newBlocking, insufficient, maintain, 
 
 function lastActor(f) {
   if (f.note) return 'user'
-  if (f.reviewer && (!f.author || f.reviewer.round >= f.author.round)) return `reviewer r${f.reviewer.round}`
+  if (f.reviewer && (!f.author || f.reviewer.round > f.author.round)) return `reviewer r${f.reviewer.round}`
   if (f.author) return `author r${f.author.round}`
   return `reviewer r${f.opened_round}`
 }
